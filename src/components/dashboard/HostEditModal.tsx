@@ -25,6 +25,7 @@ interface FormState {
   ftpSecurity: FtpSecurity;
   ftpPassive: boolean;
   ftpAllowInvalidCert: boolean;
+  allowAiCommands: boolean;
   label: string;
   host: string;
   port: string;
@@ -54,6 +55,7 @@ const EMPTY_FORM: FormState = {
   ftpSecurity: "explicit",
   ftpPassive: true,
   ftpAllowInvalidCert: false,
+  allowAiCommands: false,
   label: "",
   host: "",
   port: "22",
@@ -92,6 +94,7 @@ function savedHostToForm(host: SavedHost): FormState {
     ftpSecurity: host.ftp_security ?? "none",
     ftpPassive: host.ftp_passive ?? true,
     ftpAllowInvalidCert: host.ftp_allow_invalid_cert ?? false,
+    allowAiCommands: host.allow_ai_commands === true,
     label: host.label ?? "",
     host: host.host,
     port: String(host.port),
@@ -348,6 +351,7 @@ export function HostEditModal() {
         ftp_security: form.ftpSecurity,
         ftp_passive: form.ftpPassive,
         ftp_allow_invalid_cert: form.ftpSecurity !== "none" && form.ftpAllowInvalidCert,
+        allow_ai_commands: false,
         label: form.label.trim(),
         host: form.host.trim(),
         port: parseInt(form.port, 10),
@@ -374,6 +378,7 @@ export function HostEditModal() {
       ftp_security: null,
       ftp_passive: null,
       ftp_allow_invalid_cert: null,
+      allow_ai_commands: form.allowAiCommands,
       label: form.label.trim(),
       host: form.host.trim(),
       port: parseInt(form.port, 10),
@@ -890,7 +895,7 @@ export function HostEditModal() {
                   <div>
                     <label htmlFor="hem-passphrase" className={labelClass}>
                       Frase secreta
-                      <span className="ml-1 text-text-muted font-normal">(optional)</span>
+                      <span className="ml-1 text-text-muted font-normal">(opcional)</span>
                     </label>
                     <input
                       id="hem-passphrase"
@@ -1008,7 +1013,7 @@ export function HostEditModal() {
               <div>
                 <label htmlFor="hem-startup" className={labelClass}>
                   Comando ao conectar
-                  <span className="ml-1 text-text-muted font-normal">(optional)</span>
+                  <span className="ml-1 text-text-muted font-normal">(opcional)</span>
                 </label>
                 <input
                   id="hem-startup"
@@ -1029,7 +1034,7 @@ export function HostEditModal() {
               <div>
                 <label htmlFor="hem-start-dir" className={labelClass}>
                   Pasta inicial
-                  <span className="ml-1 text-text-muted font-normal">(optional)</span>
+                  <span className="ml-1 text-text-muted font-normal">(opcional)</span>
                 </label>
                 <input
                   id="hem-start-dir"
@@ -1037,7 +1042,7 @@ export function HostEditModal() {
                   type="text"
                   value={form.startDirectory}
                   onChange={(e) => setField("startDirectory", e.target.value)}
-                  placeholder={isFtp ? "/public_html" : "~/projects or /var/www"}
+                  placeholder={isFtp ? "/public_html" : "~/projetos ou /var/www"}
                   disabled={isBusy}
                   className={`${inputClass} font-mono`}
                 />
@@ -1049,6 +1054,32 @@ export function HostEditModal() {
               </div>
 
               {/* ════════════════ APPEARANCE ════════════════ */}
+              {!isFtp && (
+                <>
+                  <SectionHeader>Claude e Codex</SectionHeader>
+                  <div className="flex flex-col gap-1.5">
+                    <label className="flex items-center gap-2.5 select-none cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="host-modal-allow-ai-commands"
+                        checked={form.allowAiCommands}
+                        disabled={isBusy}
+                        onChange={(e) => setField("allowAiCommands", e.target.checked)}
+                        className="h-4 w-4 rounded border-border bg-bg-base text-accent accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 cursor-pointer"
+                      />
+                      <span className="text-[length:var(--text-sm)] text-text-primary">
+                        Claude pode rodar comandos
+                      </span>
+                    </label>
+                    <p className="pl-[26px] text-[length:var(--text-xs)] text-text-muted">
+                      {form.environment === "production"
+                        ? "Servidor de produção: cada comando abre uma janela de confirmação, sem a opção de permitir na sessão."
+                        : "Cada comando abre uma janela de confirmação aqui no app antes de rodar. A senha nunca chega ao Claude."}
+                    </p>
+                  </div>
+                </>
+              )}
+
               <SectionHeader>Aparência</SectionHeader>
 
               {/* Color swatches */}
@@ -1150,7 +1181,7 @@ export function HostEditModal() {
               <div>
                 <label htmlFor="hem-notes" className={labelClass}>
                   Observações
-                  <span className="ml-1 text-text-muted font-normal">(optional)</span>
+                  <span className="ml-1 text-text-muted font-normal">(opcional)</span>
                 </label>
                 <textarea
                   id="hem-notes"

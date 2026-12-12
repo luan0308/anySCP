@@ -1,0 +1,21 @@
+[package]
+name = "ttf-approval"
+version = "0.1.0"
+description = "Local channel between talktoall-files-mcp and the Talktoall Files app (command approvals and history)"
+license = "MIT"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "rt", "macros", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

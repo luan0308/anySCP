@@ -87,6 +87,8 @@ export interface SavedHost {
   ftp_passive?: boolean | null;
   /** FTP only: skip TLS certificate validation. */
   ftp_allow_invalid_cert?: boolean | null;
+  /** SSH only: Claude/Codex may run commands here (each one is confirmed in the app). */
+  allow_ai_commands?: boolean | null;
 }
 
 export type HostProtocol = "ssh" | "ftp";

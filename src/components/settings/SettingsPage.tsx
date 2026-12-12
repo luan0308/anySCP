@@ -67,7 +67,7 @@ const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
   explorer: "Como a tela de Arquivos se comporta.",
   transfers: "Controle como os arquivos são transferidos.",
   editors: "Editores usados em “Editar” e “Abrir com” na tela de Arquivos.",
-  claude: "O Claude e o Codex usam os servidores salvos aqui. As senhas ficam no cofre do sistema e nunca chegam até eles.",
+  claude: "O Claude e o Codex usam os servidores salvos aqui. As senhas ficam no cofre do sistema e nunca chegam até eles. Para rodar comandos, ligue a opção em cada servidor SSH: cada comando abre uma janela de confirmação.",
   data: "Faça backup, restaure e apague seus dados.",
   about: "Informações do app, links e atualizações.",
 };
@@ -752,6 +752,7 @@ const CLAUDE_CAN_DO: { label: string; note?: string }[] = [
   { label: "Baixar" },
   { label: "Renomear" },
   { label: "Excluir", note: "pede confirmação" },
+  { label: "Rodar comandos (SSH)", note: "você confirma cada um" },
 ];
 
 type AgentCardProps = {
@@ -878,7 +879,7 @@ function ClaudeSettings() {
           description={
             status?.connected
               ? "Seus servidores aparecem no Claude Desktop. As senhas ficam no cofre do sistema."
-              : "Deixe o Claude listar, ler, editar, enviar e baixar arquivos nos seus servidores."
+              : "Deixe o Claude mexer nos arquivos e, nos servidores SSH que você liberar, rodar comandos com a sua confirmação."
           }
           actionLabel={status?.connected ? "Conectar de novo" : "Conectar ao Claude"}
           busy={busy === "claude"}

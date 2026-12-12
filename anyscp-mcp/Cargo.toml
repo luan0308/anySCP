@@ -1,7 +1,7 @@
 [package]
 name = "talktoall-files-mcp"
-version = "0.1.0"
-description = "MCP server that lets Claude work with the servers saved in Talktoall Files (SFTP, FTP, FTPS)"
+version = "0.3.0"
+description = "MCP server that lets Claude work with the servers saved in Talktoall Files (SFTP, FTP, FTPS, SSH commands)"
 license = "MIT"
 edition = "2021"
 
@@ -27,6 +27,8 @@ keyring = { version = "3", features = ["apple-native", "linux-native", "windows-
 
 # FTP / FTPS client shared with the anySCP app
 anyscp-ftp = { path = "../crates/anyscp-ftp" }
+# Local channel to the app (command confirmations and history)
+ttf-approval = { path = "../crates/ttf-approval" }
 
 [profile.release]
 opt-level = "s"

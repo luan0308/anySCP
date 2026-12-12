@@ -57,9 +57,15 @@ pub struct Server {
     pub ftp_passive: bool,
     pub ftp_allow_invalid_cert: bool,
     pub initial_path: Option<String>,
+    /// The user switched on "Claude pode rodar comandos" for this server.
+    pub allow_commands: bool,
 }
 
 impl Server {
+    pub fn is_production(&self) -> bool {
+        self.environment.as_deref() == Some("production")
+    }
+
     pub fn protocol_label(&self) -> &'static str {
         match (self.protocol, self.ftp_security) {
             (Protocol::Sftp, _) => "sftp",
@@ -234,7 +240,7 @@ fn read_ssh_hosts(conn: &Connection) -> Result<Vec<Server>> {
     let cols = columns(conn, "saved_hosts")?;
     let has_groups = table_exists(conn, "host_groups")? && cols.iter().any(|c| c == "group_id");
     let sql = format!(
-        "SELECT t.id, t.label, t.host, t.port, t.username, t.auth_type, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+        "SELECT t.id, t.label, t.host, t.port, t.username, t.auth_type, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
          FROM saved_hosts t {}",
         col_or_null(&cols, "key_path"),
         col_or_null(&cols, "proxy_jump_host_id"),
@@ -246,6 +252,7 @@ fn read_ssh_hosts(conn: &Connection) -> Result<Vec<Server>> {
         col_or_null(&cols, "ftp_passive"),
         col_or_null(&cols, "ftp_allow_invalid_cert"),
         col_or_null(&cols, "start_directory"),
+        col_or_null(&cols, "allow_ai_commands"),
         if has_groups { "LEFT JOIN host_groups g ON g.id = t.group_id" } else { "" },
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -286,6 +293,7 @@ fn read_ssh_hosts(conn: &Connection) -> Result<Vec<Server>> {
             } else {
                 None
             },
+            allow_commands: !is_ftp && r.get::<_, Option<i64>>(16)?.unwrap_or(0) != 0,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

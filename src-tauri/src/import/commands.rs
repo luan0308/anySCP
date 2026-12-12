@@ -88,6 +88,7 @@ pub async fn import_save_ssh_hosts(
                 ftp_security: None,
                 ftp_passive: None,
                 ftp_allow_invalid_cert: None,
+            allow_ai_commands: None,
                 created_at: now.clone(),
                 updated_at: now,
             };
@@ -244,6 +245,7 @@ mod tests {
             ftp_security: None,
             ftp_passive: None,
             ftp_allow_invalid_cert: None,
+            allow_ai_commands: None,
             created_at: "t".to_string(),
             updated_at: "t".to_string(),
         }

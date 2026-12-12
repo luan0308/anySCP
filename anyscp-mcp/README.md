@@ -53,3 +53,20 @@ real path.
 FTP goes through `crates/anyscp-ftp`, shared with the app. Unit tests:
 `cargo test`. The end-to-end suite used during development ran this binary
 against local SFTP, FTP and FTPS servers through a minimal MCP client.
+
+## run_command
+
+Runs a shell command on an SSH server (not FTP/FTPS) where the user switched on
+"Claude pode rodar comandos" in Talktoall Files. Arguments: `server`, `command`,
+optional `cwd` and `timeout_seconds` (default 60, max 600). Returns the exit
+code and stdout/stderr separately, each capped at 256 KB (the end is kept).
+
+- No TTY and stdin closed: prompts (sudo password, y/n) fail instead of hanging.
+- The time limit is enforced on the server with coreutils `timeout` when present;
+  the channel is also closed locally shortly after.
+- Every command is confirmed in the Talktoall Files app (started automatically if
+  closed) over a local named pipe; on Windows both ends check the executable on
+  the other side. "Permitir nesta sessão" lasts until this process exits and is
+  never offered for servers whose environment is production.
+- The app records every request (allowed, denied, refused, unanswered) with the
+  exit code and duration.

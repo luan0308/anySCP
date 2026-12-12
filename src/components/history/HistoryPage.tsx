@@ -11,6 +11,7 @@ import { ConfirmDangerDialog } from "../shared/ConfirmDangerDialog";
 import type { ContextMenuItem } from "../shared/ContextMenu";
 import type { ConnectionHistoryEntry } from "../../types";
 import { parseSqliteUtc } from "../../utils/time";
+import { AiCommandHistory } from "../ai-commands/AiCommandHistory";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -60,6 +61,7 @@ export function HistoryPage() {
   const offsetRef = useRef(0);
   const [contextMenu, setContextMenu] = useState<{ entry: ConnectionHistoryEntry; x: number; y: number } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [view, setView] = useState<"connections" | "commands">("connections");
 
   const loadEntries = async (reset: boolean) => {
     setLoading(true);
@@ -230,14 +232,38 @@ export function HistoryPage() {
             <div>
               <h1 className="text-[28px] font-bold tracking-tight text-text-primary">Histórico</h1>
               <p className="text-[length:var(--text-xs)] text-text-muted mt-1">
-                Registro de todas as conexões SSH e FTP: quando você conectou, em qual servidor e com qual usuário
+                Suas conexões SSH e FTP e os comandos que o Claude e o Codex pediram para rodar
               </p>
             </div>
-            {entries.length > 0 && (
+            {view === "connections" && entries.length > 0 && (
               <span className="text-[length:var(--text-2xs)] text-text-muted tabular-nums shrink-0">
                 {totalCount} {entries.length === 1 && !hasMore ? "conexão" : "conexões"}
               </span>
             )}
+          </div>
+
+          {/* Connections | commands run by Claude/Codex */}
+          <div role="tablist" aria-label="Tipo de histórico" className="flex self-start p-1 rounded-full bg-white/[0.07]">
+            {([
+              { id: "connections", label: "Conexões" },
+              { id: "commands", label: "Comandos do Claude" },
+            ] as const).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={view === t.id}
+                data-testid={`history-tab-${t.id}`}
+                onClick={() => setView(t.id)}
+                className={[
+                  "h-9 px-4 rounded-full text-[13px] font-semibold transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  view === t.id ? "bg-white text-[#1C1E21]" : "text-text-secondary hover:text-text-primary",
+                ].join(" ")}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
 
           {/* Search */}
@@ -253,8 +279,8 @@ export function HistoryPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }}
-              placeholder="Buscar conexões…"
-              aria-label="Buscar no histórico de conexões"
+              placeholder={view === "commands" ? "Buscar comandos…" : "Buscar conexões…"}
+              aria-label={view === "commands" ? "Buscar no histórico de comandos" : "Buscar no histórico de conexões"}
               className={[
                 "w-full pl-10 pr-4 py-2.5 rounded-xl text-[length:var(--text-sm)]",
                 "bg-bg-surface border border-border text-text-primary placeholder:text-text-muted",
@@ -264,6 +290,10 @@ export function HistoryPage() {
             />
           </div>
 
+          {view === "commands" ? (
+            <AiCommandHistory query={query} />
+          ) : (
+          <>
           {/* Filters */}
           {hosts.length > 0 && (
             <div className="flex gap-2">
@@ -384,6 +414,8 @@ export function HistoryPage() {
                 O registro das suas conexões aparece aqui conforme você se conecta aos servidores
               </p>
             </div>
+          )}
+          </>
           )}
         </div>
       </div>

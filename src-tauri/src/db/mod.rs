@@ -199,6 +199,31 @@ pub struct SavedHost {
     /// certificate issued for the provider instead of the address used).
     #[serde(default)]
     pub ftp_allow_invalid_cert: Option<bool>,
+    /// SSH only: Claude/Codex may run commands here through the MCP server
+    /// (each one still needs the user's confirmation). Off unless the user
+    /// turns it on for this server.
+    #[serde(default)]
+    pub allow_ai_commands: Option<bool>,
+}
+
+/// One command Claude/Codex asked to run through the MCP server.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AiCommandEntry {
+    #[serde(default)]
+    pub id: i64,
+    /// ISO-8601, UTC.
+    pub requested_at: String,
+    pub host_id: Option<String>,
+    pub host_label: String,
+    pub cwd: Option<String>,
+    pub command: String,
+    /// MCP client that asked (e.g. "claude-ai", "codex").
+    pub client: Option<String>,
+    /// "allowed_once" | "allowed_session" | "auto_session" | "denied" | "refused" | "timeout"
+    pub decision: String,
+    pub exit_code: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub note: Option<String>,
 }
 
 fn default_protocol() -> String {
@@ -646,6 +671,43 @@ impl HostDb {
             tracing::info!("migration 15→16 applied: added FTP columns to saved_hosts");
         }
 
+        if version < 17 {
+            // Per-server switch for commands run by Claude/Codex through the
+            // MCP server, plus the log of every such command (allowed, denied
+            // or refused). Off by default; idempotent.
+            let exists = conn
+                .prepare("SELECT allow_ai_commands FROM saved_hosts LIMIT 0")
+                .is_ok();
+            if !exists {
+                conn.execute(
+                    "ALTER TABLE saved_hosts ADD COLUMN allow_ai_commands INTEGER",
+                    [],
+                )?;
+            }
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ai_command_history (
+                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                     requested_at TEXT NOT NULL,
+                     host_id      TEXT,
+                     host_label   TEXT NOT NULL,
+                     cwd          TEXT,
+                     command      TEXT NOT NULL,
+                     client       TEXT,
+                     decision     TEXT NOT NULL,
+                     exit_code    INTEGER,
+                     duration_ms  INTEGER,
+                     note         TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_ai_command_history_at
+                     ON ai_command_history(requested_at DESC);",
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO _meta (key, value) VALUES ('schema_version', '17')",
+                [],
+            )?;
+            tracing::info!("migration 16→17 applied: AI command permission and history");
+        }
+
         Ok(())
     }
 
@@ -755,14 +817,15 @@ impl HostDb {
                  key_path, color, notes, environment, os_type,
                  startup_command, proxy_jump, keep_alive_interval, default_shell,
                  font_size, last_connected_at, connection_count, proxy_jump_host_id,
-                 start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert
+                 start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert,
+                 allow_ai_commands
              )
              VALUES (
                  ?1,  ?2,  ?3,  ?4,  ?5,  ?6,  ?7,  ?8,  ?9,
                  ?10, ?11, ?12, ?13, ?14,
                  ?15, ?16, ?17, ?18,
                  ?19, ?20, ?21, ?22,
-                 ?23, ?24, ?25, ?26, ?27
+                 ?23, ?24, ?25, ?26, ?27, ?28
              )
              ON CONFLICT(id) DO UPDATE SET
                  label                = excluded.label,
@@ -789,7 +852,8 @@ impl HostDb {
                  protocol             = excluded.protocol,
                  ftp_security         = excluded.ftp_security,
                  ftp_passive          = excluded.ftp_passive,
-                 ftp_allow_invalid_cert = excluded.ftp_allow_invalid_cert",
+                 ftp_allow_invalid_cert = excluded.ftp_allow_invalid_cert,
+                 allow_ai_commands    = excluded.allow_ai_commands",
             params![
                 host.id,
                 host.label,
@@ -818,6 +882,7 @@ impl HostDb {
                 host.ftp_security,
                 host.ftp_passive,
                 host.ftp_allow_invalid_cert,
+                host.allow_ai_commands,
             ],
         )?;
         Ok(())
@@ -837,7 +902,8 @@ impl HostDb {
                     key_path, color, notes, environment, os_type,
                     startup_command, proxy_jump, keep_alive_interval, default_shell,
                     font_size, last_connected_at, connection_count, proxy_jump_host_id,
-                    start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert
+                    start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert,
+                 allow_ai_commands
              FROM saved_hosts
              ORDER BY sort_order ASC, label ASC",
         )?;
@@ -871,6 +937,7 @@ impl HostDb {
                 ftp_security: row.get(24)?,
                 ftp_passive: row.get(25)?,
                 ftp_allow_invalid_cert: row.get(26)?,
+                allow_ai_commands: row.get(27)?,
             })
         })?;
 
@@ -932,7 +999,8 @@ impl HostDb {
                     key_path, color, notes, environment, os_type,
                     startup_command, proxy_jump, keep_alive_interval, default_shell,
                     font_size, last_connected_at, connection_count, proxy_jump_host_id,
-                    start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert
+                    start_directory, protocol, ftp_security, ftp_passive, ftp_allow_invalid_cert,
+                 allow_ai_commands
              FROM saved_hosts
              WHERE id = ?1",
         )?;
@@ -966,6 +1034,7 @@ impl HostDb {
                 ftp_security: row.get(24)?,
                 ftp_passive: row.get(25)?,
                 ftp_allow_invalid_cert: row.get(26)?,
+                allow_ai_commands: row.get(27)?,
             })
         })?;
 
@@ -1136,6 +1205,97 @@ impl HostDb {
             username: row.get(5)?,
             connected_at: row.get(6)?,
         })
+    }
+
+    // -----------------------------------------------------------------------
+    // Commands run by Claude/Codex (MCP)
+    // -----------------------------------------------------------------------
+
+    /// Record a command request and the user's decision. Returns the row id so
+    /// the result (exit code, duration) can be filled in when it finishes.
+    pub fn insert_ai_command(&self, e: &AiCommandEntry) -> Result<i64, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| DbError::InitError(format!("db lock poisoned: {e}")))?;
+        conn.execute(
+            "INSERT INTO ai_command_history
+                 (requested_at, host_id, host_label, cwd, command, client, decision, exit_code, duration_ms, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                e.requested_at,
+                e.host_id,
+                e.host_label,
+                e.cwd,
+                e.command,
+                e.client,
+                e.decision,
+                e.exit_code,
+                e.duration_ms,
+                e.note
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Fill in how an allowed command ended.
+    pub fn finish_ai_command(
+        &self,
+        id: i64,
+        exit_code: Option<i64>,
+        duration_ms: Option<i64>,
+        note: Option<&str>,
+    ) -> Result<(), DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| DbError::InitError(format!("db lock poisoned: {e}")))?;
+        conn.execute(
+            "UPDATE ai_command_history SET exit_code = ?2, duration_ms = ?3, note = COALESCE(?4, note)
+             WHERE id = ?1",
+            params![id, exit_code, duration_ms, note],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn list_ai_commands(&self, limit: u32, offset: u32) -> Result<Vec<AiCommandEntry>, DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| DbError::InitError(format!("db lock poisoned: {e}")))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, requested_at, host_id, host_label, cwd, command, client, decision,
+                    exit_code, duration_ms, note
+             FROM ai_command_history
+             ORDER BY requested_at DESC, id DESC
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit, offset], |r| {
+            Ok(AiCommandEntry {
+                id: r.get(0)?,
+                requested_at: r.get(1)?,
+                host_id: r.get(2)?,
+                host_label: r.get(3)?,
+                cwd: r.get(4)?,
+                command: r.get(5)?,
+                client: r.get(6)?,
+                decision: r.get(7)?,
+                exit_code: r.get(8)?,
+                duration_ms: r.get(9)?,
+                note: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn clear_ai_commands(&self) -> Result<(), DbError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| DbError::InitError(format!("db lock poisoned: {e}")))?;
+        conn.execute("DELETE FROM ai_command_history", [])?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -2171,6 +2331,39 @@ mod tests {
     }
 
     #[test]
+    fn ai_command_history_round_trip() {
+        let (db, _dir) = test_db();
+        let id = db
+            .insert_ai_command(&AiCommandEntry {
+                requested_at: "2026-12-11T20:00:00Z".into(),
+                host_id: Some("h1".into()),
+                host_label: "VPS".into(),
+                cwd: Some("/var/www".into()),
+                command: "ls -la".into(),
+                client: Some("claude-ai".into()),
+                decision: "allowed_once".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        db.finish_ai_command(id, Some(0), Some(120), None).unwrap();
+        db.insert_ai_command(&AiCommandEntry {
+            requested_at: "2026-12-11T20:01:00Z".into(),
+            host_label: "VPS".into(),
+            command: "rm -rf /tmp/x".into(),
+            decision: "denied".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let rows = db.list_ai_commands(10, 0).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].decision, "denied");
+        assert_eq!(rows[1].exit_code, Some(0));
+        assert_eq!(rows[1].duration_ms, Some(120));
+        db.clear_ai_commands().unwrap();
+        assert!(db.list_ai_commands(10, 0).unwrap().is_empty());
+    }
+
+    #[test]
     fn ftp_host_round_trips() {
         let (db, _dir) = test_db();
         let mut h = sample_host("ftp-1");
@@ -2243,6 +2436,7 @@ mod tests {
             ftp_security: None,
             ftp_passive: None,
             ftp_allow_invalid_cert: None,
+            allow_ai_commands: None,
         }
     }
 

@@ -1,3 +1,4 @@
+import { AiCommandDialog } from "../ai-commands/AiCommandDialog";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useTabStore } from "../../stores/tab-store";
 import { useSessionStore } from "../../stores/session-store";
@@ -492,6 +493,9 @@ export function AppShell() {
 
       {/* Snippet command palette */}
       <SnippetPalette />
+
+      {/* Confirmation for commands Claude/Codex want to run */}
+      <AiCommandDialog />
 
       {/* Transient notifications (errors, etc.) */}
       <Toaster />

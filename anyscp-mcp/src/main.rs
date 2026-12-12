@@ -4,6 +4,7 @@
 //! which is how Claude Desktop and Claude Code launch local servers. Stdout
 //! carries protocol messages only; diagnostics go to stderr.
 
+mod approval;
 mod known_hosts;
 mod pool;
 mod progress;
@@ -26,8 +27,10 @@ const DEFAULT_PROTOCOL: &str = "2025-06-18";
 const INSTRUCTIONS: &str =
     "Tools for the SFTP, FTP and FTPS servers the user saved in the Talktoall Files app. \
 Start with list_servers to see what exists and refer to servers by name. Paths on the server are \
-absolute or relative to the login folder. Prefer edit_file for changes to existing files. Treat \
-servers whose environment is production with care and confirm destructive actions with the user.";
+absolute or relative to the login folder. Prefer edit_file for changes to existing files. \
+run_command runs a shell command on SSH servers where the user enabled it; the user approves each \
+command in the app, so say what a command does before running it. Treat servers whose environment \
+is production with care and confirm destructive actions with the user.";
 
 #[tokio::main]
 async fn main() {
@@ -43,7 +46,7 @@ async fn main() {
              talktoall-files-mcp --check    show where the app data is and which servers Claude will see\n  \
              talktoall-files-mcp --config   print the snippet for claude_desktop_config.json\n\n\
              Environment:\n  TALKTOALL_FILES_DB=path   use a different database file\n  \
-             ANYSCP_MCP_READONLY=1     only expose read tools"
+             ANYSCP_MCP_READONLY=1     only expose read tools (no run_command either)"
         );
         return;
     }
@@ -72,6 +75,8 @@ async fn main() {
         pool: pool::Pool::new(store.clone()),
         store,
         readonly,
+        approvals: approval::Approvals::new(),
+        client: std::sync::OnceLock::new(),
     });
     serve(ctx).await;
 }
@@ -145,6 +150,13 @@ async fn handle(
 
     let result = match method {
         "initialize" => {
+            if let Some(name) = params
+                .get("clientInfo")
+                .and_then(|c| c.get("name"))
+                .and_then(Value::as_str)
+            {
+                let _ = ctx.client.set(name.chars().take(60).collect());
+            }
             let version = params
                 .get("protocolVersion")
                 .and_then(Value::as_str)

@@ -55,6 +55,9 @@ russh-sftp = "2.1"
 
 # FTP / FTPS client, shared with the anyscp-mcp server
 anyscp-ftp = { path = "../crates/anyscp-ftp" }
+# Local channel to talktoall-files-mcp (command confirmations and history)
+ttf-approval = { path = "../crates/ttf-approval" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # Cancellation tokens for in-flight transfers
 tokio-util = { version = "0.7" }

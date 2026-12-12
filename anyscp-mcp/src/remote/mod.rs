@@ -2,6 +2,7 @@
 //! everything recursive (folder uploads, downloads, deletes) is written once
 //! on top of it.
 
+pub mod exec;
 pub mod ftp;
 pub mod sftp;
 
@@ -60,6 +61,11 @@ pub trait Remote: Send {
     async fn rename(&mut self, from: &str, to: &str) -> Result<()>;
     async fn remove_file(&mut self, path: &str) -> Result<()>;
     async fn remove_dir(&mut self, path: &str) -> Result<()>;
+    /// A new SSH session channel for running one command, next to the file
+    /// channel. `None` for protocols without a shell (FTP/FTPS).
+    async fn open_exec(&mut self) -> Result<Option<russh::Channel<russh::client::Msg>>> {
+        Ok(None)
+    }
     async fn close(&mut self);
 }
 

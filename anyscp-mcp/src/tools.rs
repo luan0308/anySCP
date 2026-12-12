@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::pool::Pool;
 use crate::progress::{human_bytes, Progress};
@@ -21,7 +21,13 @@ pub struct Ctx {
     pub store: Arc<Store>,
     pub pool: Arc<Pool>,
     pub readonly: bool,
+    pub approvals: crate::approval::Approvals,
+    /// Name the MCP client gave in `initialize` (e.g. "claude-ai", "codex").
+    pub client: std::sync::OnceLock<String>,
 }
+
+const DEFAULT_TIMEOUT: u64 = 60;
+const MAX_TIMEOUT: u64 = 600;
 
 // ---------------------------------------------------------------------------
 // Definitions
@@ -54,6 +60,7 @@ fn server_prop() -> Value {
 }
 
 const WRITES: &[&str] = &[
+    "run_command",
     "edit_file",
     "write_file",
     "upload",
@@ -209,6 +216,28 @@ pub fn definitions(readonly: bool) -> Vec<Value> {
             &["server", "path"],
             json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true }),
         ),
+        tool(
+            "run_command",
+            "Run command",
+            "Run a shell command on an SSH server saved in Talktoall Files and get its exit code, \
+             stdout and stderr (each capped at 256 KB, keeping the end). Only for SSH servers \
+             (FTP/FTPS have no shell) where the user switched on \"Claude pode rodar comandos\". \
+             Every command waits for the user to approve it in the Talktoall Files app, which shows \
+             the server, folder and full command; on production servers every command is asked \
+             again. There is no terminal: stdin is closed, so commands that prompt (sudo password, \
+             y/n questions, editors, pagers) fail instead of waiting; use non-interactive flags \
+             (sudo -n, -y, --no-pager). Each call is a fresh shell: cd and environment changes do \
+             not carry over, so pass cwd or chain with &&. Prefer the file tools to read or edit \
+             files. Explain what a command does before running anything destructive.",
+            json!({
+                "server": server_prop(),
+                "command": { "type": "string", "description": "Shell command, run with sh -c." },
+                "cwd": { "type": "string", "description": "Working folder on the server (absolute, or relative to the login folder). Default: the login folder." },
+                "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Stop the command after this many seconds. Default 60, maximum 600." }
+            }),
+            &["server", "command"],
+            json!({ "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true }),
+        ),
     ];
     all.into_iter()
         .filter(|t| !(readonly && WRITES.contains(&t["name"].as_str().unwrap_or(""))))
@@ -296,6 +325,9 @@ pub async fn call(ctx: &Ctx, name: &str, a: &Value, progress: &Progress) -> Resu
         let q = s(a, "server")?.to_string();
         tokio::task::spawn_blocking(move || store.find(&q)).await??
     };
+    if name == "run_command" {
+        return run_command(ctx, &server, a).await;
+    }
     let mut slot = ctx.pool.acquire(&server).await?;
     let r = slot.remote();
     let result = match name {
@@ -344,6 +376,9 @@ fn list_servers(ctx: &Ctx) -> Result<String> {
         }
         if let Some(p) = &sv.initial_path {
             out.push_str(&format!(" | starts in: {p}"));
+        }
+        if sv.allow_commands {
+            out.push_str(" | run_command: enabled");
         }
         out.push_str(&format!(" | id: {}", sv.id));
         if let Some(n) = sv.notes.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
@@ -833,4 +868,153 @@ async fn delete(r: &mut dyn Remote, a: &Value) -> Result<String> {
     } else {
         format!("Deleted {path}.")
     })
+}
+
+// ---------------------------------------------------------------------------
+// run_command
+// ---------------------------------------------------------------------------
+
+async fn run_command(ctx: &Ctx, server: &Server, a: &Value) -> Result<String> {
+    use crate::approval::Outcome;
+    use crate::remote::exec;
+    use crate::store::Protocol;
+
+    let command = s(a, "command")?.trim().to_string();
+    if command.is_empty() {
+        bail!("command is empty");
+    }
+    let timeout = match a.get("timeout_seconds") {
+        None | Some(Value::Null) => DEFAULT_TIMEOUT,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=MAX_TIMEOUT).contains(n))
+            .ok_or_else(|| anyhow!("timeout_seconds must be a whole number from 1 to {MAX_TIMEOUT}"))?,
+    };
+    let client = ctx.client.get().map(String::as_str);
+    let cwd_arg = opt_s(a, "cwd").map(str::trim).filter(|c| !c.is_empty());
+
+    if server.protocol != Protocol::Sftp {
+        bail!(
+            "{} is an {} server. FTP and FTPS only transfer files and have no terminal, so commands \
+             cannot run there. Use the file tools instead.",
+            server.label,
+            server.protocol_label().to_uppercase()
+        );
+    }
+    if !server.allow_commands {
+        let note = "Execução de comandos desligada para este servidor";
+        ctx.approvals.log_refused(server, cwd_arg, &command, client, note).await;
+        bail!(
+            "Running commands is switched off for {}. The user can turn it on in Talktoall Files: \
+             edit the server and switch on \"Claude pode rodar comandos\".",
+            server.label
+        );
+    }
+
+    // Resolve the folder before asking, so the dialog shows the real path.
+    let cwd = match cwd_arg {
+        None => None,
+        Some(c) => {
+            let slot = ctx.pool.acquire(server).await?;
+            let home = slot.conn.as_deref().map(|r| r.home().to_string()).unwrap_or_else(|| "/".into());
+            drop(slot);
+            Some(remote::resolve(&home, c))
+        }
+    };
+
+    let history_id = match ctx.approvals.ask(server, cwd.as_deref(), &command, client).await? {
+        Outcome::Denied(reason) => bail!("Not run: {reason}"),
+        Outcome::Run { history_id } => history_id,
+    };
+
+    // Open the command channel on the cached connection, then release it so
+    // file tools keep working while the command runs.
+    let channel = {
+        let mut slot = ctx.pool.acquire(server).await?;
+        match slot.remote().open_exec().await {
+            Ok(Some(ch)) => ch,
+            Ok(None) => bail!("{} has no shell", server.label),
+            Err(e) => {
+                slot.check_after_error().await;
+                if let Some(id) = history_id {
+                    ctx.approvals.report(id, None, Duration::ZERO, Some(format!("{e:#}"))).await;
+                }
+                return Err(e);
+            }
+        }
+    };
+    let out = match exec::run(channel, &command, cwd.as_deref(), Duration::from_secs(timeout)).await {
+        Ok(o) => o,
+        Err(e) => {
+            if let Some(id) = history_id {
+                ctx.approvals.report(id, None, Duration::ZERO, Some(format!("{e:#}"))).await;
+            }
+            return Err(e);
+        }
+    };
+
+    let note = if out.timed_out {
+        Some(format!("Tempo esgotado ({timeout} s)"))
+    } else if out.cwd_missing {
+        Some("Pasta não encontrada".to_string())
+    } else {
+        out.exit_signal.as_ref().map(|s| format!("Encerrado pelo sinal {s}"))
+    };
+    if let Some(id) = history_id {
+        ctx.approvals
+            .report(id, out.exit_code.map(i64::from), out.duration, note.clone())
+            .await;
+    }
+    Ok(format_output(server, cwd.as_deref(), timeout, &out))
+}
+
+fn format_output(server: &Server, cwd: Option<&str>, timeout: u64, out: &crate::remote::exec::Output) -> String {
+    use crate::remote::exec::{input_hint, OUTPUT_LIMIT};
+    let mut s = String::new();
+    let code = match (out.exit_code, &out.exit_signal) {
+        (Some(c), _) => c.to_string(),
+        (None, Some(sig)) => format!("none (killed by signal {sig})"),
+        (None, None) => "unknown".into(),
+    };
+    s.push_str(&format!(
+        "server: {}{}\nexit_code: {code}\nduration: {:.1}s\n",
+        server.label,
+        cwd.map(|c| format!("  cwd: {c}")).unwrap_or_default(),
+        out.duration.as_secs_f64()
+    ));
+    if out.timed_out {
+        s.push_str(&format!(
+            "warning: stopped after the {timeout}s time limit; the process was killed. Output so far is below.\n"
+        ));
+    }
+    if out.cwd_missing {
+        s.push_str("warning: the cwd folder does not exist or is not accessible; the command did not run.\n");
+    }
+    for (name, tail) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+        if tail.truncated() {
+            s.push_str(&format!(
+                "warning: {name} had {} and was cut; only the last {} are shown.\n",
+                human_bytes(tail.total()),
+                human_bytes(OUTPUT_LIMIT as u64)
+            ));
+        }
+    }
+    let stderr = out.stderr.text();
+    if out.exit_code != Some(0) {
+        if let Some(hint) = input_hint(&stderr) {
+            s.push_str(&format!("hint: {hint}\n"));
+        }
+    }
+    let stdout = out.stdout.text();
+    s.push_str("\n--- stdout ---\n");
+    s.push_str(if stdout.is_empty() { "(empty)" } else { &stdout });
+    if !stdout.ends_with('\n') {
+        s.push('\n');
+    }
+    s.push_str("--- stderr ---\n");
+    s.push_str(if stderr.is_empty() { "(empty)" } else { &stderr });
+    if !stderr.ends_with('\n') {
+        s.push('\n');
+    }
+    s
 }

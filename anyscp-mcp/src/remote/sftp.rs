@@ -437,6 +437,15 @@ impl Remote for SftpRemote {
             .map_err(|e| err("delete folder", path, e))
     }
 
+    async fn open_exec(&mut self) -> Result<Option<russh::Channel<russh::client::Msg>>> {
+        let ch = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|e| anyhow!("could not open an SSH channel for the command: {e}"))?;
+        Ok(Some(ch))
+    }
+
     async fn close(&mut self) {
         let _ = self.sftp.close().await;
         let _ = self

@@ -1,5 +1,6 @@
 mod ai;
 mod backup;
+mod ai_commands;
 mod db;
 mod editors;
 mod ftp;
@@ -180,6 +181,10 @@ pub fn run() {
 
             app.manage(Arc::new(host_db));
 
+            // Confirmation dialog + history for commands run by Claude/Codex.
+            app.manage(Arc::new(ai_commands::AiCommands::default()));
+            ai_commands::start(app.handle());
+
             // SftpManager must be created inside setup so it can be shared with
             // TransferManager, which also needs the AppHandle.
             let sftp_manager = Arc::new(SftpManager::new());
@@ -226,6 +231,11 @@ pub fn run() {
         })
         .manage(SshManager::new())
         .invoke_handler(tauri::generate_handler![
+            // Commands run by Claude/Codex through the MCP server
+            ai_commands::ai_command_pending,
+            ai_commands::ai_command_decide,
+            ai_commands::ai_command_history,
+            ai_commands::ai_command_history_clear,
             // SFTP — session & filesystem
             sftp::commands::sftp_open,
             sftp::commands::sftp_close,

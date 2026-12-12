@@ -8,6 +8,7 @@ Cliente de arquivos e terminal da talktoall para Windows: SSH, SFTP, FTP, FTPS e
 - Navegador de arquivos com envio de pastas, edição no seu editor e fila de transferências.
 - Senhas no cofre do sistema (Gerenciador de Credenciais do Windows).
 - `talktoall-files-mcp`: servidor MCP instalado junto com o app. Em **Configurações › Claude e Codex**, um clique registra o servidor no Claude Desktop e no Codex. O Claude Code usa o comando mostrado na mesma tela.
+- `run_command`: o Claude e o Codex rodam comandos nos servidores SSH em que você ligar "Claude pode rodar comandos". Cada comando abre uma janela de confirmação no app (servidor, pasta e comando completo), com Permitir uma vez, Permitir nesta sessão ou Negar; servidores de produção pedem confirmação sempre. Tudo fica no Histórico, aba Comandos do Claude.
 - Interface em português, no visual da talktoall.
 
 ## Vindo do anySCP
